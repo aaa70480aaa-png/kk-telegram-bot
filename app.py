@@ -38,7 +38,7 @@ def user_label(user) -> str:
 # === Commands ===
 async def cmd_start(update: Update, _):
     if update.effective_chat.type == ChatType.PRIVATE:
-        await update.message.reply_text("嗨～這裡是客服機器人，直接輸入問題就可以囉！")
+        await update.message.reply_text("嗨～這裡是客服機器人，請附上結算的頁面照片！")
 
 async def cmd_groupid(update: Update, _):
     if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
