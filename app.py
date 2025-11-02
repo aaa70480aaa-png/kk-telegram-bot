@@ -1,24 +1,26 @@
 import os
 import re
-import asyncio
 from fastapi import FastAPI, Request, Response
 from telegram import Update
 from telegram.constants import ParseMode, ChatType
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 # === Environment variables ===
-TOKEN = os.environ["BOT_TOKEN"]                    # BotFather token
-ADMIN_GROUP_ID = int(os.environ.get("ADMIN_GROUP_ID", "-100123"))  # Replace later with real ID
-BASE_URL = os.environ["APP_BASE_URL"]              # e.g. https://kk-telegram-bot.onrender.com
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "webhook")       # path segment to protect webhook
-# Optional: comma separated admin numeric IDs. Example: "123,456,789"
+TOKEN = os.environ["BOT_TOKEN"]                                # BotFather token
+ADMIN_GROUP_ID = int(os.environ.get("ADMIN_GROUP_ID", "-100")) # 先可用假值，之後用 /groupid 取真值
+BASE_URL = os.environ["APP_BASE_URL"]                          # 例: https://kk-telegram-bot.onrender.com
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "webhook")   # webhook 路徑片段
+# 可選：逗號分隔的管理員數字 ID（白名單），例 "123,456"
 ALLOWED_ADMINS_ENV = os.environ.get("ALLOWED_ADMINS", "").strip()
-ALLOWED_ADMINS = set(int(x) for x in ALLOWED_ADMINS_ENV.split(",") if x.strip().isdigit())
+ALLOWED_ADMINS = {int(x) for x in ALLOWED_ADMINS_ENV.split(",") if x.strip().isdigit()}
 
-# === App setup ===
-app = FastAPI()
+# === PTB Application ===
 tg_app: Application = Application.builder().token(TOKEN).build()
 
+# === FastAPI app ===
+app = FastAPI()
+
+# === Helpers ===
 UID_TAG = re.compile(r"\[uid:(\d+)\]")
 
 def trim(text: str, limit: int = 4000) -> str:
@@ -31,9 +33,7 @@ def user_label(user) -> str:
     if user.last_name:
         parts.append(user.last_name)
     name = " ".join(parts).strip()
-    if user.username:
-        return f"{name} @{user.username}".strip() or f"@{user.username}"
-    return name or f"id:{user.id}"
+    return (f"{name} @{user.username}".strip() if user.username else name) or f"id:{user.id}"
 
 # === Commands ===
 async def cmd_start(update: Update, _):
@@ -50,7 +50,7 @@ async def cmd_whoami(update: Update, _):
 
 # === Handlers ===
 async def from_user_to_admin(update: Update, context):
-    """Private chat from end-user -> forward into admin group with uid tag."""
+    """使用者私聊 → 轉發到管理群（帶 [uid:xxx] 標記）"""
     if update.effective_chat.type != ChatType.PRIVATE:
         return
 
@@ -58,47 +58,45 @@ async def from_user_to_admin(update: Update, context):
     prefix = f"[uid:{u.id}] {user_label(u)}"
     msg = update.message
 
-    # Text
     if msg.text:
         await context.bot.send_message(chat_id=ADMIN_GROUP_ID, text=f"{prefix}\n{trim(msg.text)}")
         return
 
-    # Sticker
     if msg.sticker:
         await context.bot.send_sticker(chat_id=ADMIN_GROUP_ID, sticker=msg.sticker.file_id)
         await context.bot.send_message(chat_id=ADMIN_GROUP_ID, text=f"{prefix}\n(Sticker)")
         return
 
-    # Photo
     if msg.photo:
-        await context.bot.send_photo(chat_id=ADMIN_GROUP_ID, photo=msg.photo[-1].file_id, caption=f"{prefix}\n{msg.caption or '(Photo)'}")
+        await context.bot.send_photo(chat_id=ADMIN_GROUP_ID, photo=msg.photo[-1].file_id,
+                                     caption=f"{prefix}\n{msg.caption or '(Photo)'}")
         return
 
-    # Document
     if msg.document:
-        await context.bot.send_document(chat_id=ADMIN_GROUP_ID, document=msg.document.file_id, caption=f"{prefix}\n{msg.caption or '(Document)'}")
+        await context.bot.send_document(chat_id=ADMIN_GROUP_ID, document=msg.document.file_id,
+                                        caption=f"{prefix}\n{msg.caption or '(Document)'}")
         return
 
-    # Voice
     if msg.voice:
-        await context.bot.send_voice(chat_id=ADMIN_GROUP_ID, voice=msg.voice.file_id, caption=f"{prefix}\n(Voice)")
+        await context.bot.send_voice(chat_id=ADMIN_GROUP_ID, voice=msg.voice.file_id,
+                                     caption=f"{prefix}\n(Voice)")
         return
 
-    # Video
     if msg.video:
-        await context.bot.send_video(chat_id=ADMIN_GROUP_ID, video=msg.video.file_id, caption=f"{prefix}\n(Video)")
+        await context.bot.send_video(chat_id=ADMIN_GROUP_ID, video=msg.video.file_id,
+                                     caption=f"{prefix}\n(Video)")
         return
 
     await context.bot.send_message(chat_id=ADMIN_GROUP_ID, text=f"{prefix}\n(Unsupported message type)")
 
 async def from_admin_to_user(update: Update, context):
-    """Reply inside admin group -> deliver back to the correct end-user."""
+    """管理群回覆 → 回到對應用戶（必須用 Reply 回覆帶 tag 的訊息）"""
     if update.effective_chat.id != ADMIN_GROUP_ID:
         return
 
     msg = update.message
     if not msg.reply_to_message:
-        return  # must use Telegram's "Reply" to a tagged message
+        return
 
     seed = (msg.reply_to_message.text or msg.reply_to_message.caption or "")
     m = UID_TAG.search(seed)
@@ -106,7 +104,6 @@ async def from_admin_to_user(update: Update, context):
         return
     uid = int(m.group(1))
 
-    # Optional: restrict who can reply
     if ALLOWED_ADMINS and (msg.from_user.id not in ALLOWED_ADMINS):
         await msg.reply_text("你沒有回覆權限，請找管理員設定白名單（ALLOWED_ADMINS）。")
         return
@@ -129,14 +126,14 @@ async def from_admin_to_user(update: Update, context):
 
     await context.bot.send_message(chat_id=uid, text="(收到客服回覆，但目前不支援此訊息型態)")
 
-# Register handlers
+# 綁定 handlers
 tg_app.add_handler(CommandHandler("start", cmd_start))
 tg_app.add_handler(CommandHandler("groupid", cmd_groupid))
 tg_app.add_handler(CommandHandler("whoami", cmd_whoami))
 tg_app.add_handler(MessageHandler(filters.ChatType.PRIVATE & ~filters.COMMAND, from_user_to_admin))
 tg_app.add_handler(MessageHandler(filters.ALL, from_admin_to_user))
 
-# === FastAPI webhook ===
+# === FastAPI routes ===
 @app.post("/{secret_path}")
 async def webhook(secret_path: str, req: Request):
     if secret_path != WEBHOOK_SECRET:
@@ -150,17 +147,22 @@ async def webhook(secret_path: str, req: Request):
 async def health():
     return {"ok": True}
 
-async def set_webhook():
-    # Set webhook to https://<BASE_URL>/<WEBHOOK_SECRET>
+# === Proper lifecycle for PTB v21 with FastAPI ===
+@app.on_event("startup")
+async def on_startup():
+    # 先初始化與啟動 PTB Application，之後才能 process_update
+    await tg_app.initialize()
+    await tg_app.start()
+    # 綁定 webhook
     await tg_app.bot.set_webhook(f"{BASE_URL.rstrip('/')}/{WEBHOOK_SECRET}")
 
-if __name__ == "__main__":
-    async def main():
-        await set_webhook()
-        import uvicorn
-        port = int(os.environ.get("PORT", "8000"))
-        config = uvicorn.Config("app:app", host="0.0.0.0", port=port, log_level="info")
-        server = uvicorn.Server(config)
-        await server.serve()
+@app.on_event("shutdown")
+async def on_shutdown():
+    # 可選：也可刪除 webhook：await tg_app.bot.delete_webhook()
+    await tg_app.stop()
+    await tg_app.shutdown()
 
-    asyncio.run(main())
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("app:app", host="0.0.0.0", port=port, log_level="info")
